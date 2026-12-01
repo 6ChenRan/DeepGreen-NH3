@@ -1,6 +1,4 @@
-# -*- coding: utf-8 -*-
 """模块四：绿电端LCOE/全投资IRR 6%反算售电价，化工端双电价情景评价。
-
 模型口径：全投资、税前、无融资；建设期投资集中于第0年；运营期产量、电量、
 运维费及水电费按年度保持不变，不计折旧抵税、所得税、增值税、补贴、残值和价格增长。
 这是可研前期财务规划估算，而非完整的税后融资财务模型。
@@ -11,10 +9,7 @@ import numpy as np
 import pandas as pd
 import numpy_financial as npf
 from model2 import capital_recovery_factor, DEFAULT_COST
-
 TARGET_GREEN_IRR = 0.06
-
-
 def _build_cashflows(capex, annual_revenue, annual_opex, discount_rate, project_life):
     """全投资税前现金流：第0年投资，之后每年营业收入减运营费用。"""
     n = int(project_life)
@@ -38,13 +33,10 @@ def _build_cashflows(capex, annual_revenue, annual_opex, discount_rate, project_
         "annual_cash_flow": annual_revenue - annual_opex,
         "annual_revenue": annual_revenue, "annual_opex": annual_opex,
     }
-
-
 def calculate_economics(stats, cost=None, price_nh3=4500.0,
                         discount_rate=0.08, project_life=20, om_rate=0.02,
                         target_green_irr=TARGET_GREEN_IRR):
     """返回整体财务结果、绿电侧LCOE及IRR定价、化工端两种售电价情景。
-
     资产划分：绿电端=风电+光伏；化工端=电解槽+储能+储氢+合成氨。
     能源边界：绿电端向化工端售电量=全年风光发电量-全年弃电量；
     储能归化工端，因此包含电池充电用电及其损失，避免把电池损失漏计。
@@ -54,7 +46,6 @@ def calculate_economics(stats, cost=None, price_nh3=4500.0,
         raise ValueError("折现率及目标绿电IRR参数超出有效范围。")
     if int(project_life) <= 0 or om_rate < 0:
         raise ValueError("运营年限必须为正，运维费率不能为负。")
-
     nh3_kg, h2_kg = float(stats["nh3_total"]), float(stats["h2_total"])
     if nh3_kg <= 0 or h2_kg <= 0:
         raise ValueError("绿氨或绿氢产量为0，无法测算收益。")
@@ -68,21 +59,24 @@ def calculate_economics(stats, cost=None, price_nh3=4500.0,
         raise ValueError("全年风光发电量或可售电量为0，无法计算绿电LCOE及IRR定价。")
     if curtailment < -1e-6 or curtailment > green_generation + 1e-6:
         raise ValueError("弃电量必须处于0至总发电量之间。")
-
     grid_buy = float(stats["grid_buy"])
+    grid_to_el = float(stats.get("grid_to_el", stats.get("grid_to_h2_upper", 0.0)))
+    grid_to_nh3 = float(stats.get("grid_to_nh3", max(0.0, grid_buy - grid_to_el)))
+    if min(grid_to_el, grid_to_nh3) < -1e-6:
+        raise ValueError("网电分项电量不能为负数。")
+    if abs(grid_to_el + grid_to_nh3 - grid_buy) > max(0.1, grid_buy * 1e-7):
+        raise ValueError("网电进入电解槽和合成氨的分项电量与全年网购电量不一致。")
+    if stats.get("full_green_h2", False) and grid_to_el > max(1e-6, float(stats["el_power"]) * 1e-9):
+        raise ValueError("全绿电制氢约束未通过：检测到网电进入电解槽，不能开展模块四正式测算。")
     process_power = float(stats["el_power"]) + float(stats["nh3_power"])
     water_tons = float(stats["water_tons"])
     if min(grid_buy, process_power, water_tons) < 0:
         raise ValueError("购电、工艺电耗和水耗不能出现负值。")
-    # 电量平衡：绿电售出量 + 网电 = 工艺用电 + 电池损失 + 库存变化。
-    # 注意内部储能已归化工端，绿电售出量不等于最终工艺电耗。
     battery_loss = float(stats.get("battery_loss", 0.0))
     battery_delta = float(stats.get("battery_cycle_delta", 0.0))
     balance_gap = green_sales_kwh + grid_buy - process_power - battery_loss - battery_delta
     if abs(balance_gap) > max(0.1, (green_sales_kwh + grid_buy) * 1e-7):
         raise ValueError(f"绿电侧与化工侧计费电量无法闭合，请核对调度结果，偏差{balance_gap:,.2f}kWh。")
-
-    # 投资分部：不得重复计入风光资产，电池归化工端。
     capex_green = (float(stats["wind_kw"]) * cost["wind"]
                    + float(stats["solar_kw"]) * cost["solar"])
     capex_chemical = (float(stats["cap_el"]) * cost["el"]
@@ -103,15 +97,9 @@ def calculate_economics(stats, cost=None, price_nh3=4500.0,
     green_annual_cost = annualized_green + om_green
     overall_annual_cost = annualized_total + om_total + grid_cost + water_cost
     annual_revenue_nh3 = nh3_tons * float(price_nh3)
-
-    # (1) 绿电端生产LCOE：以项目全发电量为分母，符合原模块四口径。
     lcoe_green = green_annual_cost / green_generation
-    # 增列实际可售口径成本，便于理解弃电对有效电价的影响（非用户销售电价情景）。
     lcoe_sold_equivalent = green_annual_cost / green_sales_kwh
-    # (2) IRR6%反推售电价：第0年投入全投资，年1..n年以相同可售电量销售，
-    # 令绿电端税前全投资IRR恰好达到6%。不把化工端资产或其利润计入绿电端。
     price_irr6 = (capex_green * crf_6 + om_green) / green_sales_kwh
-
     tariff_scenarios = {
         "LCOE成本电价": lcoe_green,
         "绿电端IRR6%售电价": price_irr6,
@@ -120,7 +108,6 @@ def calculate_economics(stats, cost=None, price_nh3=4500.0,
     chemical_finances = {}
     chemical_scenarios = []
     green_scenarios = []
-
     for scenario, tariff in tariff_scenarios.items():
         green_sale_income = green_sales_kwh * tariff
         chemical_opex = om_chemical + green_sale_income + grid_cost + water_cost
@@ -168,22 +155,16 @@ def calculate_economics(stats, cost=None, price_nh3=4500.0,
             "化工端NPV(元)": cfin["npv"],
             "化工端动态回收期(年)": cfin["payback_year"],
         })
-
-    # 两套情景共同的整体项目现金流：内部售电收入/成本完全抵销。
     overall_fin = _build_cashflows(capex_total, annual_revenue_nh3,
                                    om_total + grid_cost + water_cost,
                                    discount_rate, project_life)
-    # 验证内部交易合并抵销的精度。
     for scenario in tariff_scenarios:
         combined = np.array(green_finances[scenario]["cash_flows"]) + np.array(chemical_finances[scenario]["cash_flows"])
         if not np.allclose(combined, overall_fin["cash_flows"], atol=0.01, rtol=1e-10):
             raise RuntimeError(f"{scenario}下分部现金流无法与整体项目现金流闭合。")
-
     actual_green_irr6 = green_finances["绿电端IRR6%售电价"]["irr"]
     if not np.isfinite(actual_green_irr6) or abs(actual_green_irr6 - target_green_irr) > 1e-7:
         raise RuntimeError("反推售电价未达到绿电端全投资IRR目标，请检查现金流计算。")
-
-    # 详细财务表和逐年现金流
     cost_rows = [
         ["绿电端", capex_green, annualized_green, om_green, 0.0, 0.0,
          0.0, green_annual_cost],
@@ -214,7 +195,6 @@ def calculate_economics(stats, cost=None, price_nh3=4500.0,
         "年化资本成本(元/年)": qty * unit_cost * crf,
         "年运维成本(元/年)": qty * unit_cost * om_rate,
     } for part, name, qty, unit, unit_cost in equipment])
-
     detail_energy = pd.DataFrame([
         ["全年风电发电量(kWh)", wind_gen],
         ["全年光伏发电量(kWh)", solar_gen],
@@ -222,6 +202,10 @@ def calculate_economics(stats, cost=None, price_nh3=4500.0,
         ["全年弃电量(kWh)", curtailment],
         ["全年绿电销售/交付量(kWh)", green_sales_kwh],
         ["全年网购电量(kWh)", grid_buy],
+        ["网电进入电解槽(kWh)", grid_to_el],
+        ["网电进入合成氨(kWh)", grid_to_nh3],
+        ["制氢绿电比例(%)", float(stats.get("h2_green_ratio_lower", 0.0)) * 100],
+        ["全绿电制氢约束", "是" if stats.get("full_green_h2", False) else "否"],
         ["全年制氢耗电量(kWh)", float(stats["el_power"])],
         ["全年制氨耗电量(kWh)", float(stats["nh3_power"])],
         ["全年工艺总耗电量(kWh)", process_power],
@@ -231,7 +215,6 @@ def calculate_economics(stats, cost=None, price_nh3=4500.0,
         ["全年绿氨产量(吨)", nh3_tons],
         ["全年绿氢产量(吨)", h2_tons],
     ], columns=["指标", "数值"])
-
     comparison = pd.DataFrame(green_scenarios)
     chemical_comparison = pd.DataFrame(chemical_scenarios)
     years = np.arange(int(project_life) + 1)
@@ -246,9 +229,6 @@ def calculate_economics(stats, cost=None, price_nh3=4500.0,
     yearly_cash_flows["整体项目现金流(元)"] = overall_fin["cash_flows"]
     yearly_cash_flows["整体项目折现净现金流(元)"] = overall_fin["discounted_cash_flows"]
     yearly_cash_flows["整体项目累计折现现金流(元)"] = overall_fin["cumulative_discounted_cash_flows"]
-
-    # 三套全生命周期测算：一（整体项目）；二（绿电端LCOE/IRR6%两情景）；
-    # 三（化工端LCOE/IRR6%两情景）。每套均展开第0年投资及第1..N年的明细。
     def lifecycle_detail(part, scenario, fin, capex, electricity_price=0.0,
                          annual_quantity=0.0, green_power_purchase=0.0,
                          grid_purchase_cost=0.0, water_purchase_cost=0.0,
@@ -292,7 +272,6 @@ def calculate_economics(stats, cost=None, price_nh3=4500.0,
         if not np.allclose(df['年度净现金流(元)'].to_numpy(), fin['cash_flows'], atol=0.01):
             raise RuntimeError(f'{part}/{scenario}全生命周期逐年现金流与财务指标口径不一致。')
         return df
-
     overall_detail = lifecycle_detail(
         '整体项目', '内部绿电交易抵销', overall_fin, capex_total,
         grid_purchase_cost=grid_cost, water_purchase_cost=water_cost,
@@ -317,8 +296,6 @@ def calculate_economics(stats, cost=None, price_nh3=4500.0,
         green_power_purchase=green_sales_kwh*price_irr6,
         grid_purchase_cost=grid_cost, water_purchase_cost=water_cost,
         maintenance_cost=om_chemical)
-
-    # 形成“一套整体+两套绿电价格情景+两套化工价格情景”的三套测算分类。
     lifecycle_models = {
         '一_整体项目逐年详表': overall_detail,
         '二_绿电LCOE逐年详表': green_lcoe_detail,
@@ -355,8 +332,6 @@ def calculate_economics(stats, cost=None, price_nh3=4500.0,
         '全投资IRR(%)': fin['irr']*100 if np.isfinite(fin['irr']) else np.nan,
         '动态回收期(年)': fin['payback_year'],
     } for area, plan, capex, revenue, opex, annual_cost, lcoa, fin in scenario_summary_rows])
-
-    # 逐年资产与收益合并核对，必须对两个内部电价情景都恒成立。
     for scenario, gdetail, cdetail in (
         ('LCOE成本电价', green_lcoe_detail, chemical_lcoe_detail),
         ('绿电端IRR6%售电价', green_irr_detail, chemical_irr_detail),
@@ -364,8 +339,6 @@ def calculate_economics(stats, cost=None, price_nh3=4500.0,
         net_gap = gdetail['年度净现金流(元)'].to_numpy() + cdetail['年度净现金流(元)'].to_numpy() - overall_detail['年度净现金流(元)'].to_numpy()
         if not np.allclose(net_gap, 0.0, atol=0.01, rtol=1e-10):
             raise RuntimeError(f'{scenario}下年度现金流合并抵销不平衡。')
-
-    # 兼容 V1.2 Web 结果字典，新增情景字段。
     return {
         "capex_total": capex_total,
         "annualized_capex": annualized_total,
@@ -382,7 +355,6 @@ def calculate_economics(stats, cost=None, price_nh3=4500.0,
         "unit_water_cost_yuan_per_ton": water_cost / nh3_tons,
         "unit_capital_om_yuan_per_ton": (annualized_total + om_total) / nh3_tons,
         "lcoa_yuan_per_kg": overall_annual_cost / nh3_kg,
-        # 兼容原V1.2氢侧口径（总系统年化成本除以产氢量），不代表分制氢成本。
         "lcoh_yuan_per_kg": overall_annual_cost / h2_kg,
         "lcoe_green_yuan_per_kwh": lcoe_green,
         "lcoe_sale_equivalent_yuan_per_kwh": lcoe_sold_equivalent,
@@ -391,6 +363,9 @@ def calculate_economics(stats, cost=None, price_nh3=4500.0,
         "green_generation_kwh": green_generation,
         "green_used_kwh": green_sales_kwh,
         "green_sales_kwh": green_sales_kwh,
+        "grid_to_el_kwh": grid_to_el,
+        "grid_to_nh3_kwh": grid_to_nh3,
+        "full_green_h2": bool(stats.get("full_green_h2", False)),
         "curtailment_kwh": curtailment,
         "green_side": green_finances["LCOE成本电价"],
         "chemical_side": chemical_finances["LCOE成本电价"],
@@ -421,16 +396,12 @@ def calculate_economics(stats, cost=None, price_nh3=4500.0,
         "chemical_lcoe_lifecycle_detail": chemical_lcoe_detail,
         "chemical_irr6_lifecycle_detail": chemical_irr_detail,
     }
-
-
 def validate_module4_dual_price():
     """模块四双电价回归验证（内置版）。
-
     使用合成8760小时风光资源生成测试工况，不依赖项目真实资源数据。
     验证绿电端IRR 6%反推电价、LCOE口径、两种电价场景和分部现金流抵销。
     """
     from model2 import simulate_system
-
     hours = np.arange(8760)
     wind = np.clip(0.45 + 0.3 * np.sin(hours * 2 * np.pi / 24), 0, 1)
     solar = np.maximum(np.sin((hours % 24 - 6) / 12 * np.pi), 0) * 0.75
@@ -444,12 +415,10 @@ def validate_module4_dual_price():
         stats, discount_rate=0.08, project_life=20,
         target_green_irr=TARGET_GREEN_IRR,
     )
-
     irr6 = result['green_scenarios']['绿电端IRR6%售电价']['irr']
     assert abs(irr6 - TARGET_GREEN_IRR) < 1e-8, (
         f'IRR6反推电价错误，实际IRR={irr6}'
     )
-
     generation = result['green_generation_kwh']
     sale_volume = result['green_sales_kwh']
     assert abs((generation - stats['curtailment']) - sale_volume) < 1e-7
@@ -457,11 +426,9 @@ def validate_module4_dual_price():
         result['green_scenarios']['LCOE成本电价']['annual_cost'] / generation
     )
     assert abs(result['lcoe_green_yuan_per_kwh'] - expected_lcoe) < 1e-12
-
     assert len(result['chemical_price_comparison']) == 2
     assert len(result['yearly_cash_flows']) == 21
     assert len(result['green_price_comparison']) == 2
-
     overall = np.asarray(result['overall_side']['cash_flows'], dtype=float)
     for scenario in result['price_scenarios']:
         green_cf = np.asarray(result['green_scenarios'][scenario]['cash_flows'], dtype=float)
@@ -469,11 +436,9 @@ def validate_module4_dual_price():
         assert np.allclose(green_cf + chemical_cf, overall, rtol=1e-12, atol=1e-5), (
             f'{scenario}场景下绿电端与化工端现金流未能抵销至整体项目。'
         )
-
     assert np.isclose(stats['capex_total'], result['capex_total'])
     assert np.isclose(stats['annual_cost'], result['annual_total_cost'])
     assert np.isclose(stats['lcoa'], result['lcoa_yuan_per_kg'])
-
     print('模块四双电价验证通过：')
     print(f"绿电生产LCOE：{result['lcoe_green_yuan_per_kwh']:.5f} 元/kWh")
     print(f"绿电IRR6%售电价：{result['irr6_sale_price_yuan_per_kwh']:.5f} 元/kWh")
@@ -485,13 +450,10 @@ def validate_module4_dual_price():
         '化工端NPV(元)', '化工端LCOA(元/kg)',
     ]].to_string(index=False))
     return result
-
-
 def validate_module4_three_lifecycle_models(result=None):
     """三套全生命周期测算及五张逐年现金流详表验证（内置版）。"""
     if result is None:
         result = validate_module4_dual_price()
-
     names = [
         '一_整体项目逐年详表',
         '二_绿电LCOE逐年详表',
@@ -503,7 +465,6 @@ def validate_module4_three_lifecycle_models(result=None):
         '全生命周期现金流详表名称或数量不正确。'
     )
     assert len(result['three_model_summary']) == 5, '三套测算汇总应包含整体项目、绿电端两情景、化工端两情景共5行。'
-
     expected_rows = len(result['overall_side']['cash_flows'])
     for name in names:
         table = result['lifecycle_models'][name]
@@ -515,7 +476,6 @@ def validate_module4_three_lifecycle_models(result=None):
             table.iloc[-1]['累计折现净现金流(元)'],
             atol=0.01,
         ), f'{name}累计折现现金流与逐年折现现金流合计不一致。'
-
     overall_cf = result['lifecycle_models'][names[0]]['年度净现金流(元)'].to_numpy(dtype=float)
     for green_name, chemical_name in ((names[1], names[3]), (names[2], names[4])):
         green_cf = result['lifecycle_models'][green_name]['年度净现金流(元)'].to_numpy(dtype=float)
@@ -523,27 +483,20 @@ def validate_module4_three_lifecycle_models(result=None):
         assert np.allclose(green_cf + chemical_cf, overall_cf, atol=0.01, rtol=1e-10), (
             f'{green_name}与{chemical_name}合并后不能与整体项目现金流闭合。'
         )
-
     irr6 = result['green_scenarios']['绿电端IRR6%售电价']['irr']
     assert abs(irr6 - TARGET_GREEN_IRR) < 1e-8, '绿电端IRR6%反推售电价未达到6%目标。'
     print('三套测算与五张逐年现金流详表验证全部通过。')
     return result
-
-
 def run_module4_validation_tests():
     """一键运行模块四两组内置验证，返回测试所用合成数据测算结果。"""
     result = validate_module4_dual_price()
     validate_module4_three_lifecycle_models(result)
     print('模块四全部内置验证通过。')
     return result
-
-
 if __name__ == "__main__":
-    # 无需真实项目Excel即可运行：python model4_economics.py --self-test
     if len(sys.argv) > 1 and sys.argv[1] in ("--self-test", "--validate", "--test"):
         run_module4_validation_tests()
         sys.exit(0)
-
     try:
         final_path = os.path.join("model3_result", "final_physical_scale.xlsx")
         base_path = os.path.join("model2_result", "physical_scale.xlsx")
