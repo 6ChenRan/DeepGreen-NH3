@@ -1,12 +1,9 @@
-# -*- coding: utf-8 -*-
 """模块一：风光资源匹配寻优。"""
 import os
 import sys
 import numpy as np
 import pandas as pd
 from scipy.optimize import minimize
-
-
 def load_resource_data(file_wind, file_solar):
     """读取风光Excel前8760小时，按各自资源序列最大值归一化。"""
     dfw_all = pd.read_excel(file_wind)
@@ -40,8 +37,6 @@ def load_resource_data(file_wind, file_solar):
     if np.any(wv < 0) or np.any(sv < 0):
         raise ValueError("风光资源出力不能为负数。")
     return wv / wmax, sv / smax, ts.to_numpy()
-
-
 def optimize_complementarity(cf_w, cf_s, bounds_w, bounds_s,
                              target_load_kw, max_shortage, max_curtail):
     """最小化理论弃电率，受风光资源缺额率和理论弃电率双重约束。"""
@@ -50,7 +45,6 @@ def optimize_complementarity(cf_w, cf_s, bounds_w, bounds_s,
         raise ValueError("模块一必须使用8760小时风光数据。")
     if target_load_kw <= 0:
         raise ValueError("目标供电基准线必须大于0。")
-
     def rates(x):
         p = x[0] * w + x[1] * s
         gen = float(p.sum())
@@ -59,10 +53,8 @@ def optimize_complementarity(cf_w, cf_s, bounds_w, bounds_s,
         shortage = np.maximum(target_load_kw - p, 0).sum() / (target_load_kw * 8760)
         curtail = np.maximum(p - target_load_kw, 0).sum() / gen
         return float(shortage), float(curtail)
-
     def objective(x):
         return rates(x)[1]
-
     cons = [
         {"type": "ineq", "fun": lambda x: max_shortage - rates(x)[0]},
         {"type": "ineq", "fun": lambda x: max_curtail - rates(x)[1]},
@@ -90,8 +82,6 @@ def optimize_complementarity(cf_w, cf_s, bounds_w, bounds_s,
                          + "优化器信息：" + " | ".join(messages))
     feasible.sort(key=lambda z: z[0])
     return feasible[0][1]
-
-
 if __name__ == "__main__":
     try:
         cf_w, cf_s, _ = load_resource_data(
